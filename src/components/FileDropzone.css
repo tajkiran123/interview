@@ -1,0 +1,18 @@
+.dropzone {
+  display: block; border: 2px dashed var(--border-bright);
+  border-radius: var(--radius-lg); padding: 48px 24px;
+  text-align: center; cursor: pointer; transition: var(--transition);
+  background: var(--bg-secondary);
+}
+.dropzone:hover, .dropzone.dragover {
+  border-color: var(--accent); background: rgba(79,142,247,0.05);
+  box-shadow: 0 0 30px var(--accent-glow);
+}
+.dropzone.has-file { border-color: var(--success); background: rgba(34,211,165,0.05); border-style: solid; }
+.dropzone-input { display: none; }
+.dropzone-content { pointer-events: none; }
+.dropzone-icon { font-size: 3rem; display: block; margin-bottom: 12px; }
+.dropzone-icon.success { font-size: 2.4rem; color: var(--success); }
+.dropzone-label { font-size: 1rem; font-weight: 600; color: var(--text-primary); margin-bottom: 6px; }
+.dropzone-filename { font-size: 0.95rem; font-weight: 600; color: var(--success); margin-bottom: 4px; }
+.dropzone-hint { font-size: 0.82rem; }

@@ -1,0 +1,46 @@
+.navbar {
+  position: sticky; top: 0; z-index: 100;
+  background: rgba(10, 13, 20, 0.85);
+  backdrop-filter: blur(20px);
+  border-bottom: 1px solid var(--border);
+  height: 70px;
+}
+.navbar-inner {
+  display: flex; align-items: center; justify-content: space-between;
+  height: 100%;
+}
+.navbar-brand {
+  display: flex; align-items: center; gap: 10px;
+  text-decoration: none; color: var(--text-primary);
+}
+.brand-icon { font-size: 1.4rem; }
+.brand-name { font-size: 1.1rem; font-weight: 800; letter-spacing: -0.02em; }
+.brand-badge { font-size: 0.65rem !important; }
+
+.navbar-links {
+  display: flex; align-items: center; gap: 4px;
+}
+.navbar-link {
+  padding: 8px 16px; border-radius: var(--radius-sm);
+  text-decoration: none; font-size: 0.9rem; font-weight: 500;
+  color: var(--text-secondary); transition: var(--transition);
+}
+.navbar-link:hover, .navbar-link.active {
+  color: var(--text-primary); background: var(--bg-card);
+}
+.navbar-link.active { color: var(--accent); }
+
+.navbar-actions { display: flex; align-items: center; gap: 12px; }
+
+.user-avatar {
+  width: 36px; height: 36px; border-radius: 50%;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 0.85rem; cursor: pointer;
+  border: 2px solid var(--border-bright);
+}
+
+@media (max-width: 640px) {
+  .navbar-links { display: none; }
+  .brand-name { display: none; }
+}

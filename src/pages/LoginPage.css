@@ -1,0 +1,29 @@
+.login-bg {
+  display: flex; align-items: center; justify-content: center;
+  min-height: calc(100vh - 70px);
+}
+.login-wrap { width: 100%; max-width: 440px; padding: 24px; }
+.login-card { padding: 36px; }
+
+.login-toggle {
+  display: flex; background: var(--bg-secondary);
+  border-radius: var(--radius-sm); padding: 4px; margin-bottom: 24px;
+}
+.toggle-btn {
+  flex: 1; padding: 9px; border: none; background: transparent;
+  border-radius: calc(var(--radius-sm) - 2px); font-family: inherit;
+  font-size: 0.875rem; font-weight: 600; cursor: pointer;
+  color: var(--text-secondary); transition: var(--transition);
+}
+.toggle-btn.active { background: var(--bg-card); color: var(--text-primary); }
+
+.login-form { display: flex; flex-direction: column; gap: 16px; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field-label { font-size: 0.85rem; font-weight: 600; color: var(--text-secondary); }
+.field-error { color: var(--danger); font-size: 0.82rem; }
+
+.divider-or {
+  display: flex; align-items: center; gap: 12px;
+  margin: 20px 0; color: var(--text-muted); font-size: 0.82rem;
+}
+.divider-or::before, .divider-or::after { content:''; flex:1; border-top:1px solid var(--border); }

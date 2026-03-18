@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+pydantic
+sqlalchemy
+alembic
+psycopg2-binary
+boto3
+openai
+pinecone-client
+python-multipart
+pdfplumber
+python-dotenv
+httpx
