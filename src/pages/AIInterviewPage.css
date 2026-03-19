@@ -6,6 +6,12 @@
   gap: 24px;
 }
 
+.ai-interview-form {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
 .ai-hero,
 .ai-report-hero {
   background:
@@ -48,6 +54,23 @@
   font-weight: 600;
 }
 
+.preview-box {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 16px;
+}
+
+.preview-text {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  font-family: 'JetBrains Mono', monospace;
+  max-height: 120px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .transcript-answer {
   margin-top: 10px;
   color: var(--text-secondary);
@@ -83,6 +106,13 @@
 .ai-report-closing {
   background: rgba(34, 211, 165, 0.06);
   border-color: rgba(34, 211, 165, 0.2);
+}
+
+.ai-session-label,
+.ai-target-line,
+.ai-audio-label,
+.ai-length-copy {
+  font-size: 0.82rem;
 }
 
 @media (max-width: 700px) {

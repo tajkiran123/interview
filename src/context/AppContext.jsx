@@ -1,27 +1,81 @@
-import { createContext, useContext, useState, useCallback } from 'react';
-
-const AppContext = createContext(null);
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { clearStoredAuth, getCurrentUser, getStoredAuth, persistAuth } from '../api';
+import AppContext from './app-context';
 
 export function AppProvider({ children }) {
-  const [user, setUser] = useState(null); // { id, email, name }
-  const [session, setSession] = useState(null); // { sessionId, fileId, topic, difficulty }
+  const storedAuth = getStoredAuth();
+  const [user, setUser] = useState(storedAuth.user);
+  const [token, setToken] = useState(storedAuth.token);
+  const [authReady, setAuthReady] = useState(!storedAuth.token);
+  const [session, setSession] = useState(null);
   const [currentQuestion, setCurrentQuestion] = useState(null);
   const [sessionHistory, setSessionHistory] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!token) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    getCurrentUser()
+      .then((response) => {
+        if (cancelled) return;
+        setUser(response.user);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        clearStoredAuth();
+        setUser(null);
+        setToken(null);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setAuthReady(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  useEffect(() => {
+    const handleAuthChanged = () => {
+      const nextAuth = getStoredAuth();
+      setUser(nextAuth.user);
+      setToken(nextAuth.token);
+      if (!nextAuth.token) {
+        setAuthReady(true);
+      }
+    };
+
+    window.addEventListener('ic-auth-changed', handleAuthChanged);
+    return () => window.removeEventListener('ic-auth-changed', handleAuthChanged);
+  }, []);
+
   const clearError = useCallback(() => setError(null), []);
 
-  const login = useCallback((userData) => {
-    setUser(userData);
-    localStorage.setItem('ic_user', JSON.stringify(userData));
+  const login = useCallback((authData) => {
+    const nextUser = authData?.user ?? null;
+    const nextToken = authData?.token ?? null;
+    setUser(nextUser);
+    setToken(nextToken);
+    setAuthReady(true);
+    persistAuth({ user: nextUser, token: nextToken });
   }, []);
 
   const logout = useCallback(() => {
     setUser(null);
+    setToken(null);
+    setAuthReady(true);
     setSession(null);
     setCurrentQuestion(null);
-    localStorage.removeItem('ic_user');
+    clearStoredAuth();
   }, []);
 
   const startNewSession = useCallback((sessionData) => {
@@ -31,37 +85,50 @@ export function AppProvider({ children }) {
   }, []);
 
   const addToHistory = useCallback((attempt) => {
-    setSessionHistory(prev => [...prev, attempt]);
+    setSessionHistory((previous) => [...previous, attempt]);
   }, []);
 
-  // Restore user from localStorage on first mount
-  const storedUser = (() => {
-    if (user) return;
-    try {
-      const stored = localStorage.getItem('ic_user');
-      if (stored) return JSON.parse(stored);
-    } catch { /* ignore */ }
-    return null;
-  })();
-
-  if (!user && storedUser) setUser(storedUser);
-
-  return (
-    <AppContext.Provider value={{
-      user, session, currentQuestion, sessionHistory, loading, error,
-      setLoading, setError, clearError,
-      login, logout,
+  const value = useMemo(
+    () => ({
+      authReady,
+      token,
+      user,
+      isAuthenticated: Boolean(user && token),
+      isGuest: Boolean(user?.isGuest),
+      session,
+      currentQuestion,
+      sessionHistory,
+      loading,
+      error,
+      setLoading,
+      setError,
+      clearError,
+      login,
+      logout,
       setSession: startNewSession,
       setCurrentQuestion,
       addToHistory,
-    }}>
+    }),
+    [
+      addToHistory,
+      authReady,
+      clearError,
+      currentQuestion,
+      error,
+      token,
+      loading,
+      login,
+      logout,
+      session,
+      sessionHistory,
+      startNewSession,
+      user,
+    ],
+  );
+
+  return (
+    <AppContext.Provider value={value}>
       {children}
     </AppContext.Provider>
   );
 }
-
-export const useApp = () => {
-  const ctx = useContext(AppContext);
-  if (!ctx) throw new Error('useApp must be used inside AppProvider');
-  return ctx;
-};

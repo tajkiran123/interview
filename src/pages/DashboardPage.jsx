@@ -1,38 +1,73 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Spinner from '../components/Spinner';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { getProgress } from '../api';
 import './DashboardPage.css';
 
 function MiniBar({ pct, color }) {
   return (
     <div className="mini-bar-track">
-      <div className="mini-bar-fill" style={{width:`${pct}%`, background: color}} />
+      <div className="mini-bar-fill" style={{ width: `${pct}%`, background: color }} />
     </div>
   );
 }
 
-const diffColor = { beginner: '#22d3a5', intermediate: '#4f8ef7', advanced: '#7c5cfc' };
+const DIFFICULTY_COLORS = {
+  beginner: '#22d3a5',
+  intermediate: '#4f8ef7',
+  advanced: '#7c5cfc',
+};
+
+const STAT_MARKERS = ['SESS', 'AVG', 'Q&A', 'WEAK'];
 
 export default function DashboardPage() {
   const { user } = useApp();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    getProgress(user?.id || 'user_local')
-      .then(setData)
-      .finally(() => setLoading(false));
+    let cancelled = false;
+
+    getProgress(user.id)
+      .then((nextData) => {
+        if (!cancelled) {
+          setData(nextData);
+          setError('');
+        }
+      })
+      .catch((loadError) => {
+        if (!cancelled) {
+          setError(loadError.message || 'Unable to load your progress right now.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [user]);
 
-  if (loading) return (
-    <div className="page flex justify-center items-center" style={{minHeight:'60vh'}}>
-      <Spinner size="lg" label="Loading your progress…" />
-    </div>
-  );
+  if (loading) {
+    return (
+      <div className="page flex justify-center items-center" style={{ minHeight: '60vh' }}>
+        <Spinner size="lg" label="Loading your progress..." />
+      </div>
+    );
+  }
 
   const { sessions = [], weak_topics = [], average_score = 0 } = data || {};
+  const stats = [
+    { marker: STAT_MARKERS[0], value: sessions.length, label: 'Sessions' },
+    { marker: STAT_MARKERS[1], value: average_score.toFixed(1), label: 'Avg Score', color: 'var(--accent)' },
+    { marker: STAT_MARKERS[2], value: sessions.reduce((sum, session) => sum + (session.questions || 0), 0), label: 'Questions Answered' },
+    { marker: STAT_MARKERS[3], value: weak_topics.length, label: 'Weak Topics', color: 'var(--danger)' },
+  ];
 
   return (
     <div className="page">
@@ -42,40 +77,25 @@ export default function DashboardPage() {
           <p className="text-secondary">Track your improvement across sessions</p>
         </div>
 
-        {/* Stats row */}
+        {error && (
+          <div className="error-banner" role="alert" aria-live="polite">
+            {error}
+          </div>
+        )}
+
         <div className="stats-row stagger">
-          <div className="stat-card card">
-            <span className="stat-icon">📅</span>
-            <div>
-              <div className="stat-val">{sessions.length}</div>
-              <div className="stat-lbl">Sessions</div>
+          {stats.map((stat) => (
+            <div key={stat.label} className="stat-card card">
+              <span className="stat-icon" aria-hidden="true">{stat.marker}</span>
+              <div>
+                <div className="stat-val" style={stat.color ? { color: stat.color } : undefined}>{stat.value}</div>
+                <div className="stat-lbl">{stat.label}</div>
+              </div>
             </div>
-          </div>
-          <div className="stat-card card">
-            <span className="stat-icon">⭐</span>
-            <div>
-              <div className="stat-val" style={{color:'var(--accent)'}}>{average_score.toFixed(1)}</div>
-              <div className="stat-lbl">Avg Score</div>
-            </div>
-          </div>
-          <div className="stat-card card">
-            <span className="stat-icon">❓</span>
-            <div>
-              <div className="stat-val">{sessions.reduce((a, s) => a + (s.questions || 0), 0)}</div>
-              <div className="stat-lbl">Questions Answered</div>
-            </div>
-          </div>
-          <div className="stat-card card">
-            <span className="stat-icon">🎯</span>
-            <div>
-              <div className="stat-val" style={{color:'var(--danger)'}}>{weak_topics.length}</div>
-              <div className="stat-lbl">Weak Topics</div>
-            </div>
-          </div>
+          ))}
         </div>
 
         <div className="dashboard-grid">
-          {/* Session History */}
           <div className="card sessions-card">
             <h3 className="mb-16">Recent Sessions</h3>
             {sessions.length === 0 ? (
@@ -85,23 +105,21 @@ export default function DashboardPage() {
               </div>
             ) : (
               <div className="sessions-list">
-                {sessions.map(s => (
-                  <div key={s.sessionId} className="session-row">
+                {sessions.map((session) => (
+                  <div key={session.sessionId} className="session-row">
                     <div className="session-row-left">
                       <span
                         className="diff-dot"
-                        style={{background: diffColor[s.difficulty] || 'var(--accent)'}}
+                        style={{ background: DIFFICULTY_COLORS[session.difficulty] || 'var(--accent)' }}
                       />
                       <div>
-                        <p style={{fontSize:'0.9rem',fontWeight:600,color:'var(--text-primary)'}}>{s.topic}</p>
-                        <p style={{fontSize:'0.78rem',color:'var(--text-muted)'}}>{s.date} · {s.difficulty}</p>
+                        <p className="dashboard-topic">{session.topic}</p>
+                        <p className="dashboard-meta">{session.date} | {session.difficulty}</p>
                       </div>
                     </div>
                     <div className="session-row-right">
-                      <MiniBar pct={(s.avg_score / 10) * 100} color={diffColor[s.difficulty] || 'var(--accent)'} />
-                      <span style={{fontSize:'0.85rem',fontWeight:700,color:'var(--text-primary)',marginLeft:8}}>
-                        {s.avg_score}
-                      </span>
+                      <MiniBar pct={(session.avg_score / 10) * 100} color={DIFFICULTY_COLORS[session.difficulty] || 'var(--accent)'} />
+                      <span className="dashboard-score">{session.avg_score}</span>
                     </div>
                   </div>
                 ))}
@@ -109,22 +127,21 @@ export default function DashboardPage() {
             )}
           </div>
 
-          {/* Weak Topics */}
           <div className="card">
             <h3 className="mb-16">Weak Topics</h3>
             {weak_topics.length === 0 ? (
-              <p className="text-muted" style={{fontSize:'0.875rem'}}>No weak topics — great job! 🎉</p>
+              <p className="text-muted dashboard-empty-note">No weak topics right now. Great job.</p>
             ) : (
               <div className="weak-list stagger">
-                {weak_topics.map(w => (
-                  <div key={w.topic} className="weak-row">
+                {weak_topics.map((weakTopic) => (
+                  <div key={weakTopic.topic} className="weak-row">
                     <div className="flex items-center gap-8">
-                      <span className="badge badge-red">✗ {w.times_failed}</span>
-                      <span style={{fontSize:'0.9rem',color:'var(--text-primary)'}}>{w.topic}</span>
+                      <span className="badge badge-red">Missed {weakTopic.times_failed}</span>
+                      <span className="dashboard-topic">{weakTopic.topic}</span>
                     </div>
                     <Link
-                      to={`/upload`}
-                      state={{ topic: w.topic }}
+                      to="/upload"
+                      state={{ topic: weakTopic.topic }}
                       className="btn btn-outline btn-sm"
                     >
                       Practice
@@ -136,7 +153,7 @@ export default function DashboardPage() {
 
             <hr className="divider" />
             <Link to="/upload" className="btn btn-primary w-full" id="new-practice-btn">
-              🚀 Start New Session
+              Start New Session
             </Link>
           </div>
         </div>

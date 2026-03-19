@@ -19,18 +19,71 @@ from datetime import datetime
 from typing import Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, model_validator
+from sqlalchemy.orm import Session, joinedload
+
+from app.validation import (
+    normalize_text,
+    validate_display_name,
+    validate_email,
+    validate_identifier,
+    validate_long_form_text,
+    validate_optional_topic_like_text,
+    validate_password,
+    validate_pdf_upload,
+    validate_thread_id,
+    validate_topic_like_text,
+)
 
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 load_dotenv(os.path.join(BACKEND_DIR, ".env"))
 
-app = FastAPI(title="InterviewCoach API", version="2.1.0")
+from app.database import (  # noqa: E402
+    DiscussionMessage,
+    DiscussionParticipant,
+    DiscussionThread,
+    PracticeAttempt,
+    PracticeQuestion,
+    PracticeSession,
+    SessionLocal,
+    User,
+    init_database,
+)
+from app.security import create_access_token, hash_password, verify_access_token, verify_password  # noqa: E402
+
+init_database()
+
+
+def parse_allowed_origins() -> list[str]:
+    origins = []
+    raw_values = [
+        os.getenv("FRONTEND_URLS", ""),
+        os.getenv("FRONTEND_URL", ""),
+    ]
+    for raw_value in raw_values:
+        for item in raw_value.split(","):
+            origin = item.strip()
+            if origin and origin not in origins:
+                origins.append(origin)
+
+    if origins:
+        return origins
+
+    return [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
+
+
+ALLOWED_ORIGINS = parse_allowed_origins()
+
+app = FastAPI(title="InterviewCoach API", version="2.2.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[os.getenv("FRONTEND_URL", "http://localhost:5173"), "*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -62,6 +115,23 @@ class StartSessionRequest(BaseModel):
     role: Optional[str] = None
     company: Optional[str] = None
 
+    @field_validator("userId")
+    @classmethod
+    def validate_user_id(cls, value: str) -> str:
+        return validate_identifier(value, "userId")
+
+    @field_validator("fileId")
+    @classmethod
+    def validate_file_id(cls, value: Optional[str]) -> Optional[str]:
+        if not value:
+            return None
+        return validate_identifier(value, "fileId")
+
+    @field_validator("topic")
+    @classmethod
+    def validate_topic(cls, value: Optional[str]) -> Optional[str]:
+        return validate_optional_topic_like_text(value, "Topic", min_length=3, max_length=120)
+
     @field_validator("difficulty")
     @classmethod
     def validate_difficulty(cls, value: str) -> str:
@@ -69,12 +139,38 @@ class StartSessionRequest(BaseModel):
             raise ValueError("difficulty must be beginner, intermediate, or advanced")
         return value
 
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, value: Optional[str]) -> Optional[str]:
+        return validate_optional_topic_like_text(value, "Role", min_length=2, max_length=80)
+
+    @field_validator("company")
+    @classmethod
+    def validate_company(cls, value: Optional[str]) -> Optional[str]:
+        return validate_optional_topic_like_text(value, "Company", min_length=2, max_length=80)
+
+    @model_validator(mode="after")
+    def validate_source(self):
+        if not self.topic and not self.fileId:
+            raise ValueError("Provide either a topic or a fileId to start a session.")
+        return self
+
 
 class AnswerRequest(BaseModel):
     questionId: str
     answerText: str
     questionText: Optional[str] = None
     expected_keywords: Optional[list] = []
+
+    @field_validator("questionId")
+    @classmethod
+    def validate_question_id(cls, value: str) -> str:
+        return validate_identifier(value, "questionId")
+
+    @field_validator("answerText")
+    @classmethod
+    def validate_answer_text(cls, value: str) -> str:
+        return validate_long_form_text(value, "Answer", min_words=4, min_length=20, max_length=3000)
 
 
 class AIInterviewStartRequest(BaseModel):
@@ -86,6 +182,23 @@ class AIInterviewStartRequest(BaseModel):
     company: Optional[str] = None
     totalQuestions: int = AI_INTERVIEW_QUESTION_COUNT
 
+    @field_validator("userId")
+    @classmethod
+    def validate_user_id(cls, value: str) -> str:
+        return validate_identifier(value, "userId")
+
+    @field_validator("fileId")
+    @classmethod
+    def validate_file_id(cls, value: Optional[str]) -> Optional[str]:
+        if not value:
+            return None
+        return validate_identifier(value, "fileId")
+
+    @field_validator("topic")
+    @classmethod
+    def validate_topic(cls, value: Optional[str]) -> Optional[str]:
+        return validate_optional_topic_like_text(value, "Topic", min_length=3, max_length=120)
+
     @field_validator("difficulty")
     @classmethod
     def validate_difficulty(cls, value: str) -> str:
@@ -93,9 +206,153 @@ class AIInterviewStartRequest(BaseModel):
             raise ValueError("difficulty must be beginner, intermediate, or advanced")
         return value
 
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, value: Optional[str]) -> Optional[str]:
+        return validate_optional_topic_like_text(value, "Role", min_length=2, max_length=80)
+
+    @field_validator("company")
+    @classmethod
+    def validate_company(cls, value: Optional[str]) -> Optional[str]:
+        return validate_optional_topic_like_text(value, "Company", min_length=2, max_length=80)
+
+    @field_validator("totalQuestions")
+    @classmethod
+    def validate_total_questions(cls, value: int) -> int:
+        if value < 1 or value > 5:
+            raise ValueError("totalQuestions must be between 1 and 5.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_source(self):
+        if not self.topic and not self.fileId:
+            raise ValueError("Provide either a topic or a fileId to start an AI interview.")
+        return self
+
 
 class AIInterviewAnswerRequest(BaseModel):
     answerText: str
+
+    @field_validator("answerText")
+    @classmethod
+    def validate_answer_text(cls, value: str) -> str:
+        return validate_long_form_text(value, "Answer", min_words=4, min_length=20, max_length=3000)
+
+
+class SignupRequest(BaseModel):
+    name: str
+    email: str
+    password: str
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return validate_display_name(value, "Name")
+
+    @field_validator("email")
+    @classmethod
+    def validate_email_address(cls, value: str) -> str:
+        return validate_email(value)
+
+    @field_validator("password")
+    @classmethod
+    def validate_user_password(cls, value: str) -> str:
+        return validate_password(value)
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+    @field_validator("email")
+    @classmethod
+    def validate_email_address(cls, value: str) -> str:
+        return validate_email(value)
+
+    @field_validator("password")
+    @classmethod
+    def validate_user_password(cls, value: str) -> str:
+        return validate_password(value)
+
+
+class GuestAuthRequest(BaseModel):
+    name: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: Optional[str]) -> Optional[str]:
+        if not value:
+            return None
+        return validate_display_name(value, "Name")
+
+
+class GroupDiscussionCreateRequest(BaseModel):
+    userId: str
+    userName: str
+    topic: str
+    objective: Optional[str] = None
+    openingMessage: str
+
+    @field_validator("userId")
+    @classmethod
+    def validate_user_id(cls, value: str) -> str:
+        return validate_identifier(value, "userId")
+
+    @field_validator("userName")
+    @classmethod
+    def validate_user_name(cls, value: str) -> str:
+        return validate_display_name(value, "Name")
+
+    @field_validator("topic")
+    @classmethod
+    def validate_topic(cls, value: str) -> str:
+        return validate_topic_like_text(value, "Topic", min_length=4, max_length=120)
+
+    @field_validator("objective")
+    @classmethod
+    def validate_objective(cls, value: Optional[str]) -> Optional[str]:
+        return validate_optional_topic_like_text(value, "Objective", min_length=8, max_length=200)
+
+    @field_validator("openingMessage")
+    @classmethod
+    def validate_opening_message(cls, value: str) -> str:
+        return validate_long_form_text(value, "Opening message", min_words=6, min_length=30, max_length=1200)
+
+
+class GroupDiscussionJoinRequest(BaseModel):
+    userId: str
+    userName: str
+
+    @field_validator("userId")
+    @classmethod
+    def validate_user_id(cls, value: str) -> str:
+        return validate_identifier(value, "userId")
+
+    @field_validator("userName")
+    @classmethod
+    def validate_user_name(cls, value: str) -> str:
+        return validate_display_name(value, "Name")
+
+
+class GroupDiscussionMessageRequest(BaseModel):
+    userId: str
+    userName: str
+    content: str
+
+    @field_validator("userId")
+    @classmethod
+    def validate_user_id(cls, value: str) -> str:
+        return validate_identifier(value, "userId")
+
+    @field_validator("userName")
+    @classmethod
+    def validate_user_name(cls, value: str) -> str:
+        return validate_display_name(value, "Name")
+
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, value: str) -> str:
+        return validate_long_form_text(value, "Message", min_words=3, min_length=12, max_length=1200)
 
 
 sessions: dict = {}
@@ -114,6 +371,234 @@ EVAL_REQUIRED_KEYS = {
     "keywords_present",
     "keywords_missing",
 }
+
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def serialize_datetime(value: Optional[datetime]) -> Optional[str]:
+    if not value:
+        return None
+    return value.isoformat()
+
+
+def safe_json_dumps(value, fallback):
+    payload = fallback if value is None else value
+    return json.dumps(payload)
+
+
+def safe_json_loads(value, fallback):
+    if value in (None, ""):
+        return fallback
+    try:
+        parsed = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return fallback
+    return parsed if isinstance(parsed, type(fallback)) else fallback
+
+
+def serialize_user(user: User) -> dict:
+    return {
+        "id": user.id,
+        "email": user.email,
+        "name": user.name,
+        "isGuest": bool(user.is_guest),
+        "createdAt": serialize_datetime(user.created_at),
+    }
+
+
+def build_auth_response(user: User) -> dict:
+    token = create_access_token(
+        {
+            "sub": user.id,
+            "email": user.email,
+            "name": user.name,
+            "is_guest": bool(user.is_guest),
+        }
+    )
+    return {
+        "token": token,
+        "user": serialize_user(user),
+    }
+
+
+def parse_bearer_token(authorization: Optional[str]) -> str:
+    if not authorization:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Authentication is required.")
+
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Provide a valid Bearer token.")
+
+    return token.strip()
+
+
+def get_current_user(
+    authorization: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+) -> User:
+    token = parse_bearer_token(authorization)
+    try:
+        payload = verify_access_token(token)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc)) from exc
+
+    user_id = payload.get("sub")
+    if not user_id:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid access token payload.")
+
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Authenticated user no longer exists.")
+
+    return user
+
+
+def ensure_user_match(expected_user_id: str, current_user: User):
+    if expected_user_id != current_user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You can only access your own resources.")
+
+
+def restore_runtime_session(session_id: str, db: Session) -> Optional[dict]:
+    session_record = (
+        db.query(PracticeSession)
+        .options(joinedload(PracticeSession.questions))
+        .filter(PracticeSession.id == session_id)
+        .first()
+    )
+    if not session_record:
+        return None
+
+    runtime_session = {
+        "sessionId": session_record.id,
+        "userId": session_record.user_id,
+        "fileId": session_record.file_id,
+        "topic": session_record.topic,
+        "difficulty": session_record.difficulty,
+        "role": session_record.role,
+        "company": session_record.company,
+        "questions": [question.id for question in session_record.questions],
+        "question_count": len(session_record.questions),
+        "fallback_used": bool(session_record.fallback_used),
+    }
+    sessions[session_id] = runtime_session
+    return runtime_session
+
+
+def persist_practice_question(
+    db: Session,
+    session_id: str,
+    question: dict,
+):
+    question_record = db.get(PracticeQuestion, question["questionId"])
+    if question_record:
+        return question_record
+
+    question_record = PracticeQuestion(
+        id=question["questionId"],
+        session_id=session_id,
+        question_text=question.get("question", ""),
+        question_type=question.get("type"),
+        expected_keywords_json=safe_json_dumps(question.get("expected_keywords"), []),
+        context_snippets_json=safe_json_dumps(question.get("context_snippets"), []),
+        time_limit_seconds=int(question.get("time_limit_seconds") or 120),
+    )
+    db.add(question_record)
+    return question_record
+
+
+def serialize_result_for_storage(result: dict) -> dict:
+    return {
+        "score": result.get("score"),
+        "breakdown": result.get("breakdown", {}),
+        "model_answer": result.get("model_answer"),
+        "actionable_feedback": result.get("actionable_feedback", []),
+        "keywords_present": result.get("keywords_present", []),
+        "keywords_missing": result.get("keywords_missing", []),
+        "confidence": result.get("confidence"),
+    }
+
+
+def persist_practice_attempt(
+    db: Session,
+    question_id: str,
+    answer_text: str,
+    result: dict,
+):
+    stored_result = serialize_result_for_storage(result)
+    attempt = PracticeAttempt(
+        question_id=question_id,
+        answer_text=answer_text,
+        score=stored_result.get("score"),
+        breakdown_json=safe_json_dumps(stored_result.get("breakdown"), {}),
+        model_answer=stored_result.get("model_answer"),
+        actionable_feedback_json=safe_json_dumps(stored_result.get("actionable_feedback"), []),
+        keywords_present_json=safe_json_dumps(stored_result.get("keywords_present"), []),
+        keywords_missing_json=safe_json_dumps(stored_result.get("keywords_missing"), []),
+        confidence=stored_result.get("confidence"),
+    )
+    db.add(attempt)
+    return attempt
+
+
+def build_progress_payload(user_id: str, db: Session) -> dict:
+    session_records = (
+        db.query(PracticeSession)
+        .options(joinedload(PracticeSession.questions).joinedload(PracticeQuestion.attempts))
+        .filter(PracticeSession.user_id == user_id)
+        .order_by(PracticeSession.created_at.desc())
+        .all()
+    )
+
+    sessions_payload = []
+    weak_topic_counts: dict[str, int] = {}
+    all_scores = []
+
+    for session_record in session_records:
+        attempt_scores = [
+            attempt.score
+            for question in session_record.questions
+            for attempt in question.attempts
+            if attempt.score is not None
+        ]
+        if not attempt_scores:
+            continue
+
+        session_average = round(sum(attempt_scores) / len(attempt_scores), 1)
+        all_scores.extend(attempt_scores)
+
+        sessions_payload.append(
+            {
+                "sessionId": session_record.id,
+                "date": serialize_datetime(session_record.created_at)[:10],
+                "topic": session_record.topic,
+                "difficulty": session_record.difficulty,
+                "avg_score": session_average,
+                "questions": len(attempt_scores),
+            }
+        )
+
+        low_score_count = sum(1 for score in attempt_scores if score < 6)
+        if low_score_count > 0:
+            weak_topic_counts[session_record.topic] = weak_topic_counts.get(session_record.topic, 0) + low_score_count
+
+    weak_topics = [
+        {"topic": topic, "times_failed": times_failed}
+        for topic, times_failed in sorted(weak_topic_counts.items(), key=lambda item: item[1], reverse=True)[:5]
+    ]
+
+    average_score = round(sum(all_scores) / len(all_scores), 1) if all_scores else 0
+
+    return {
+        "sessions": sessions_payload[:20],
+        "weak_topics": weak_topics,
+        "average_score": average_score,
+    }
 
 
 def get_interview_context(role: Optional[str] = None, company: Optional[str] = None) -> str:
@@ -1052,27 +1537,144 @@ def create_ai_interview_question(interview: dict) -> dict:
     return with_interviewer_audio(question)
 
 
+def utc_now_iso() -> str:
+    return datetime.utcnow().isoformat()
+
+
+def ensure_discussion_participant(thread: DiscussionThread, user: User):
+    for participant in thread.participants:
+        if participant.user_id == user.id:
+            return participant
+
+    participant = DiscussionParticipant(thread=thread, user=user)
+    thread.participants.append(participant)
+    return participant
+
+
+def build_discussion_message(user: User, content: str) -> DiscussionMessage:
+    return DiscussionMessage(
+        user=user,
+        user_name_snapshot=user.name,
+        content=content,
+    )
+
+
+def serialize_discussion(thread: DiscussionThread, include_messages: bool = True) -> dict:
+    payload = {
+        "threadId": thread.id,
+        "topic": thread.topic,
+        "objective": thread.objective,
+        "createdAt": serialize_datetime(thread.created_at),
+        "updatedAt": serialize_datetime(thread.updated_at),
+        "createdBy": {
+            "userId": thread.created_by.id,
+            "userName": thread.created_by.name,
+        },
+        "participants": [
+            {
+                "userId": participant.user.id,
+                "userName": participant.user.name,
+                "joinedAt": serialize_datetime(participant.joined_at),
+            }
+            for participant in thread.participants
+        ],
+        "messageCount": len(thread.messages),
+    }
+    if include_messages:
+        payload["messages"] = [
+            {
+                "messageId": message.id,
+                "userId": message.user_id,
+                "userName": message.user_name_snapshot,
+                "content": message.content,
+                "createdAt": serialize_datetime(message.created_at),
+            }
+            for message in thread.messages
+        ]
+    return payload
+
+
 @app.get("/")
-def root():
+def root(db: Session = Depends(get_db)):
     return {
         "status": "ok",
         "service": "InterviewCoach API",
-        "version": "2.1.0",
+        "version": "2.2.0",
         "mock_mode": USE_MOCK_LLM,
         "llm_provider": LLM_PROVIDER,
         "llm_model": LLM_MODEL,
         "murf_enabled": bool(MURF_API_KEY),
+        "database_url": "configured" if os.getenv("APP_DATABASE_URL") or os.getenv("DATABASE_URL") else "sqlite-local",
+        "group_discussions": db.query(DiscussionThread).count(),
     }
 
 
+@app.post("/api/auth/signup")
+def signup(req: SignupRequest, db: Session = Depends(get_db)):
+    existing_user = db.query(User).filter(User.email == req.email).first()
+    if existing_user:
+        raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists.")
+
+    user = User(
+        name=req.name,
+        email=req.email,
+        password_hash=hash_password(req.password),
+        is_guest=False,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return build_auth_response(user)
+
+
+@app.post("/api/auth/login")
+def login(req: LoginRequest, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == req.email).first()
+    if not user or not verify_password(req.password, user.password_hash):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password.")
+
+    return build_auth_response(user)
+
+
+@app.post("/api/auth/guest")
+def guest_login(req: Optional[GuestAuthRequest] = None, db: Session = Depends(get_db)):
+    req = req or GuestAuthRequest()
+    guest_label = req.name or f"Guest {uuid.uuid4().hex[:4].upper()}"
+    user = User(
+        name=guest_label,
+        email=None,
+        password_hash=None,
+        is_guest=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return build_auth_response(user)
+
+
+@app.get("/api/auth/me")
+def get_me(current_user: User = Depends(get_current_user)):
+    return {"user": serialize_user(current_user)}
+
+
 @app.post("/api/upload")
-async def upload_pdf(file: UploadFile = File(...), user_id: str = "anon"):
-    if not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(400, "Only PDF files are accepted.")
+async def upload_pdf(
+    file: UploadFile = File(...),
+    user_id: Optional[str] = None,
+    current_user: User = Depends(get_current_user),
+):
+    safe_user_id = current_user.id
+    if user_id:
+        ensure_user_match(validate_identifier(user_id, "user_id"), current_user)
 
     file_id = str(uuid.uuid4())
     content = await file.read()
-    key = f"{user_id}/{file_id}.pdf"
+    try:
+        validate_pdf_upload(file.filename, file.content_type, len(content))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    key = f"{safe_user_id}/{file_id}.pdf"
     storage_url = upload_to_storage(key, content)
     text = extract_text_from_pdf(content)
     chunks = chunk_text(text)
@@ -1088,14 +1690,19 @@ async def upload_pdf(file: UploadFile = File(...), user_id: str = "anon"):
 
 
 @app.post("/api/start-session")
-def start_session(req: StartSessionRequest):
+def start_session(
+    req: StartSessionRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     if not req.topic and not req.fileId:
         raise HTTPException(400, "Provide either a topic or a fileId to start a session.")
+    ensure_user_match(req.userId, current_user)
 
     session_id = str(uuid.uuid4())
     sessions[session_id] = {
         "sessionId": session_id,
-        "userId": req.userId,
+        "userId": current_user.id,
         "fileId": req.fileId,
         "topic": req.topic or f"file:{req.fileId}",
         "difficulty": req.difficulty,
@@ -1105,14 +1712,33 @@ def start_session(req: StartSessionRequest):
         "question_count": 0,
         "fallback_used": False,
     }
+    db.add(
+        PracticeSession(
+            id=session_id,
+            user_id=current_user.id,
+            file_id=req.fileId,
+            topic=req.topic or f"file:{req.fileId}",
+            difficulty=req.difficulty,
+            role=req.role,
+            company=req.company,
+            fallback_used=False,
+        )
+    )
+    db.commit()
     return {"sessionId": session_id, "startTime": datetime.utcnow().isoformat()}
 
 
 @app.get("/api/session/{session_id}/next-question")
-def next_question(session_id: str, difficulty: str = None):
-    session = sessions.get(session_id)
+def next_question(
+    session_id: str,
+    difficulty: str = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    session = sessions.get(session_id) or restore_runtime_session(session_id, db)
     if not session:
         raise HTTPException(404, "Session not found.")
+    ensure_user_match(session["userId"], current_user)
 
     diff = difficulty or session.get("difficulty", "beginner")
     file_id = session.get("fileId")
@@ -1166,14 +1792,27 @@ def next_question(session_id: str, difficulty: str = None):
     if question.get("meta", {}).get("fallback_used"):
         session["fallback_used"] = True
 
+    persist_practice_question(db, session_id, question)
+    session_record = db.get(PracticeSession, session_id)
+    if session_record:
+        session_record.updated_at = datetime.utcnow()
+        session_record.fallback_used = bool(session["fallback_used"])
+    db.commit()
+
     return question
 
 
 @app.post("/api/session/{session_id}/answer")
-def submit_answer(session_id: str, req: AnswerRequest):
-    session = sessions.get(session_id)
+def submit_answer(
+    session_id: str,
+    req: AnswerRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    session = sessions.get(session_id) or restore_runtime_session(session_id, db)
     if not session:
         raise HTTPException(404, "Session not found.")
+    ensure_user_match(session["userId"], current_user)
 
     stored_question = stored_questions.get(req.questionId)
     if stored_question:
@@ -1181,23 +1820,41 @@ def submit_answer(session_id: str, req: AnswerRequest):
         expected_keywords = stored_question.get("expected_keywords", req.expected_keywords or [])
         context = stored_question.get("context", "")
     else:
-        question_text = req.questionText or ""
-        expected_keywords = req.expected_keywords or []
-        chunks = retrieve_chunks(session.get("fileId"), question_text or session.get("topic", ""))
-        context = "\n\n".join(chunk["text"] for chunk in chunks)
+        question_record = db.get(PracticeQuestion, req.questionId)
+        if question_record:
+            question_text = question_record.question_text
+            expected_keywords = safe_json_loads(question_record.expected_keywords_json, [])
+            context_snippets = safe_json_loads(question_record.context_snippets_json, [])
+            context = "\n\n".join(
+                snippet.get("text", "")
+                for snippet in context_snippets
+                if isinstance(snippet, dict) and snippet.get("text")
+            )
+        else:
+            question_text = req.questionText or ""
+            expected_keywords = req.expected_keywords or []
+            chunks = retrieve_chunks(session.get("fileId"), question_text or session.get("topic", ""))
+            context = "\n\n".join(chunk["text"] for chunk in chunks)
 
-    return llm_evaluate_answer(question_text, req.answerText, context, expected_keywords)
+    result = llm_evaluate_answer(question_text, req.answerText, context, expected_keywords)
+    persist_practice_attempt(db, req.questionId, req.answerText, result)
+    session_record = db.get(PracticeSession, session_id)
+    if session_record:
+        session_record.updated_at = datetime.utcnow()
+    db.commit()
+    return result
 
 
 @app.post("/api/ai-interview/start")
-def start_ai_interview(req: AIInterviewStartRequest):
+def start_ai_interview(req: AIInterviewStartRequest, current_user: User = Depends(get_current_user)):
     if not req.topic and not req.fileId:
         raise HTTPException(400, "Provide either a topic or a fileId to start an AI interview.")
+    ensure_user_match(req.userId, current_user)
 
     interview_id = str(uuid.uuid4())
     interview = {
         "sessionId": interview_id,
-        "userId": req.userId,
+        "userId": current_user.id,
         "fileId": req.fileId,
         "topic": req.topic or f"file:{req.fileId}",
         "difficulty": req.difficulty,
@@ -1222,10 +1879,15 @@ def start_ai_interview(req: AIInterviewStartRequest):
 
 
 @app.post("/api/ai-interview/{session_id}/answer")
-def answer_ai_interview(session_id: str, req: AIInterviewAnswerRequest):
+def answer_ai_interview(
+    session_id: str,
+    req: AIInterviewAnswerRequest,
+    current_user: User = Depends(get_current_user),
+):
     interview = ai_interviews.get(session_id)
     if not interview:
         raise HTTPException(404, "AI interview session not found.")
+    ensure_user_match(interview["userId"], current_user)
 
     current_question_id = interview.get("currentQuestionId")
     stored_question = stored_questions.get(current_question_id)
@@ -1282,41 +1944,108 @@ def answer_ai_interview(session_id: str, req: AIInterviewAnswerRequest):
     }
 
 
-@app.get("/api/user/{user_id}/progress")
-def get_progress(user_id: str):
+@app.get("/api/group-discussions")
+def list_group_discussions(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    del current_user
+    threads = (
+        db.query(DiscussionThread)
+        .order_by(DiscussionThread.updated_at.desc())
+        .limit(20)
+        .all()
+    )
     return {
-        "sessions": [
-            {
-                "sessionId": "s1",
-                "date": "2026-03-15",
-                "topic": "Binary Search Trees",
-                "difficulty": "beginner",
-                "avg_score": 7.5,
-                "questions": 5,
-            },
-            {
-                "sessionId": "s2",
-                "date": "2026-03-16",
-                "topic": "System Design",
-                "difficulty": "intermediate",
-                "avg_score": 6.2,
-                "questions": 4,
-            },
-            {
-                "sessionId": "s3",
-                "date": "2026-03-17",
-                "topic": "Dynamic Programming",
-                "difficulty": "advanced",
-                "avg_score": 8.1,
-                "questions": 6,
-            },
-        ],
-        "weak_topics": [
-            {"topic": "System Design", "times_failed": 3},
-            {"topic": "Concurrency", "times_failed": 2},
-        ],
-        "average_score": 7.3,
+        "threads": [serialize_discussion(thread, include_messages=False) for thread in threads]
     }
+
+
+@app.post("/api/group-discussions")
+def create_group_discussion(
+    req: GroupDiscussionCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ensure_user_match(req.userId, current_user)
+
+    thread = DiscussionThread(
+        topic=req.topic,
+        objective=req.objective,
+        created_by=current_user,
+    )
+    db.add(thread)
+    ensure_discussion_participant(thread, current_user)
+    thread.messages.append(build_discussion_message(current_user, req.openingMessage))
+    thread.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(thread)
+    return serialize_discussion(thread)
+
+
+@app.get("/api/group-discussions/{thread_id}")
+def get_group_discussion(
+    thread_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    del current_user
+    safe_thread_id = validate_thread_id(thread_id)
+    thread = db.get(DiscussionThread, safe_thread_id)
+    if not thread:
+        raise HTTPException(404, "Discussion thread not found.")
+    return serialize_discussion(thread)
+
+
+@app.post("/api/group-discussions/{thread_id}/join")
+def join_group_discussion(
+    thread_id: str,
+    req: GroupDiscussionJoinRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ensure_user_match(req.userId, current_user)
+    safe_thread_id = validate_thread_id(thread_id)
+    thread = db.get(DiscussionThread, safe_thread_id)
+    if not thread:
+        raise HTTPException(404, "Discussion thread not found.")
+
+    ensure_discussion_participant(thread, current_user)
+    thread.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(thread)
+    return serialize_discussion(thread)
+
+
+@app.post("/api/group-discussions/{thread_id}/messages")
+def add_group_discussion_message(
+    thread_id: str,
+    req: GroupDiscussionMessageRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ensure_user_match(req.userId, current_user)
+    safe_thread_id = validate_thread_id(thread_id)
+    thread = db.get(DiscussionThread, safe_thread_id)
+    if not thread:
+        raise HTTPException(404, "Discussion thread not found.")
+
+    ensure_discussion_participant(thread, current_user)
+    thread.messages.append(build_discussion_message(current_user, req.content))
+    thread.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(thread)
+    return serialize_discussion(thread)
+
+
+@app.get("/api/user/{user_id}/progress")
+def get_progress(
+    user_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ensure_user_match(validate_identifier(user_id, "user_id"), current_user)
+    return build_progress_payload(current_user.id, db)
 
 
 @app.get("/api/llm-logs")

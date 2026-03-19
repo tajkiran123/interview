@@ -2,10 +2,206 @@ import axios from 'axios';
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000';
 const USE_MOCK = import.meta.env.VITE_USE_MOCK !== 'false';
+const AUTH_TOKEN_KEY = 'ic_token';
+const AUTH_USER_KEY = 'ic_user';
+const MOCK_DATA_KEY = 'ic_mock_data_v1';
 
 const API = axios.create({ baseURL: BACKEND_URL, timeout: 30000 });
 
-const sessionStore = {}; // { [sessionId]: { topic, difficulty, role, company, fileId, questionCount } }
+function safeJsonParse(value) {
+  try {
+    return value ? JSON.parse(value) : null;
+  } catch {
+    return null;
+  }
+}
+
+function getBrowserStorage() {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  return window.localStorage;
+}
+
+function dispatchAuthChanged() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ic-auth-changed'));
+  }
+}
+
+function createEmptyMockState() {
+  return {
+    users: {},
+    sessions: {},
+    discussions: {},
+  };
+}
+
+function loadMockState() {
+  const storage = getBrowserStorage();
+  const parsed = safeJsonParse(storage?.getItem(MOCK_DATA_KEY));
+  const emptyState = createEmptyMockState();
+
+  if (!parsed || typeof parsed !== 'object') {
+    return emptyState;
+  }
+
+  return {
+    users: parsed.users && typeof parsed.users === 'object' ? parsed.users : emptyState.users,
+    sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : emptyState.sessions,
+    discussions: parsed.discussions && typeof parsed.discussions === 'object' ? parsed.discussions : emptyState.discussions,
+  };
+}
+
+let mockState = loadMockState();
+
+function persistMockState() {
+  const storage = getBrowserStorage();
+  if (storage) {
+    storage.setItem(MOCK_DATA_KEY, JSON.stringify(mockState));
+  }
+}
+
+export function getStoredAuth() {
+  const storage = getBrowserStorage();
+  return {
+    token: storage?.getItem(AUTH_TOKEN_KEY) || null,
+    user: safeJsonParse(storage?.getItem(AUTH_USER_KEY)),
+  };
+}
+
+export function persistAuth({ token, user }) {
+  const storage = getBrowserStorage();
+  if (!storage) {
+    return;
+  }
+
+  if (token) {
+    storage.setItem(AUTH_TOKEN_KEY, token);
+  } else {
+    storage.removeItem(AUTH_TOKEN_KEY);
+  }
+
+  if (user) {
+    storage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+  } else {
+    storage.removeItem(AUTH_USER_KEY);
+  }
+
+  dispatchAuthChanged();
+}
+
+export function clearStoredAuth() {
+  const storage = getBrowserStorage();
+  if (storage) {
+    storage.removeItem(AUTH_TOKEN_KEY);
+    storage.removeItem(AUTH_USER_KEY);
+  }
+  dispatchAuthChanged();
+}
+
+function extractApiErrorMessage(error) {
+  const detail = error?.response?.data?.detail;
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail;
+  }
+  if (Array.isArray(detail) && detail.length > 0) {
+    return detail.map((item) => item?.msg).filter(Boolean).join(' ');
+  }
+  return error?.message || 'Something went wrong.';
+}
+
+API.interceptors.request.use((config) => {
+  const { token } = getStoredAuth();
+  if (token) {
+    config.headers = {
+      ...config.headers,
+      Authorization: `Bearer ${token}`,
+    };
+  }
+  return config;
+});
+
+API.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error?.response?.status === 401) {
+      clearStoredAuth();
+    }
+    error.message = extractApiErrorMessage(error);
+    return Promise.reject(error);
+  },
+);
+
+const sessionStore = mockState.sessions; // { [sessionId]: { topic, difficulty, role, company, fileId, questionCount } }
+const discussionStore = mockState.discussions; // { [threadId]: thread }
+const authStore = mockState.users; // Mock-only users are stored locally for durable dev sessions.
+
+function saveMockUser(email, value) {
+  authStore[email] = value;
+  persistMockState();
+}
+
+function getMockUser(email) {
+  return authStore[email] || null;
+}
+
+function saveMockSession(sessionId, value) {
+  sessionStore[sessionId] = value;
+  persistMockState();
+}
+
+function saveMockDiscussion(threadId, value) {
+  discussionStore[threadId] = value;
+  persistMockState();
+}
+
+function buildMockProgress() {
+  const practiceSessions = Object.entries(sessionStore)
+    .map(([sessionId, session]) => ({ sessionId, ...session }))
+    .filter((session) => session.kind !== 'ai-interview' && Array.isArray(session.questionResults));
+
+  const sessions = practiceSessions
+    .filter((session) => session.questionResults.length > 0)
+    .sort((left, right) => (right.createdAt || '').localeCompare(left.createdAt || ''))
+    .map((session) => {
+      const totalScore = session.questionResults.reduce((sum, result) => sum + (result.score || 0), 0);
+      const avgScore = totalScore / session.questionResults.length;
+      return {
+        sessionId: session.sessionId,
+        date: (session.createdAt || new Date().toISOString()).slice(0, 10),
+        topic: session.topic || 'General practice',
+        difficulty: session.difficulty || 'beginner',
+        avg_score: Number(avgScore.toFixed(1)),
+        questions: session.questionResults.length,
+      };
+    });
+
+  const weakTopicMap = new Map();
+  practiceSessions.forEach((session) => {
+    session.questionResults.forEach((result) => {
+      if ((result.score || 0) < 6) {
+        const topic = session.topic || 'General practice';
+        weakTopicMap.set(topic, (weakTopicMap.get(topic) || 0) + 1);
+      }
+    });
+  });
+
+  const weak_topics = Array.from(weakTopicMap.entries())
+    .sort((left, right) => right[1] - left[1])
+    .slice(0, 5)
+    .map(([topic, times_failed]) => ({ topic, times_failed }));
+
+  const average_score = sessions.length > 0
+    ? Number((sessions.reduce((sum, session) => sum + session.avg_score, 0) / sessions.length).toFixed(1))
+    : 0;
+
+  return {
+    sessions,
+    weak_topics,
+    average_score,
+  };
+}
 
 const TEMPLATES = {
   beginner: [
@@ -212,6 +408,135 @@ function mockEvaluate(answerText, questionText, expectedKeywords = []) {
   };
 }
 
+function createMockMessage(userId, userName, content) {
+  return {
+    messageId: `msg_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`,
+    userId,
+    userName,
+    content,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function serializeMockDiscussion(thread, includeMessages = true) {
+  const payload = {
+    threadId: thread.threadId,
+    topic: thread.topic,
+    objective: thread.objective,
+    createdAt: thread.createdAt,
+    updatedAt: thread.updatedAt,
+    createdBy: thread.createdBy,
+    participants: thread.participants,
+    messageCount: thread.messages.length,
+  };
+  if (includeMessages) {
+    payload.messages = thread.messages;
+  }
+  return payload;
+}
+
+function ensureMockParticipant(thread, userId, userName) {
+  const existing = thread.participants.find((participant) => participant.userId === userId);
+  if (existing) {
+    existing.userName = userName;
+    return;
+  }
+  thread.participants.push({
+    userId,
+    userName,
+    joinedAt: new Date().toISOString(),
+  });
+}
+
+export async function signupUser(payload) {
+  if (USE_MOCK) {
+    await delay(500);
+    const email = payload.email.trim().toLowerCase();
+    if (getMockUser(email)) {
+      throw new Error('An account with this email already exists.');
+    }
+    const user = {
+      id: `u_${Date.now()}`,
+      email,
+      name: payload.name.trim(),
+      isGuest: false,
+    };
+    saveMockUser(email, { ...user, password: payload.password });
+    const auth = { token: `mock_token_${user.id}`, user };
+    persistAuth(auth);
+    return auth;
+  }
+
+  const { data } = await API.post('/api/auth/signup', payload);
+  persistAuth(data);
+  return data;
+}
+
+export async function loginUser(payload) {
+  if (USE_MOCK) {
+    await delay(500);
+    const email = payload.email.trim().toLowerCase();
+    const user = getMockUser(email);
+    if (!user || user.password !== payload.password) {
+      throw new Error('Invalid email or password.');
+    }
+    const auth = {
+      token: `mock_token_${user.id}`,
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        isGuest: false,
+      },
+    };
+    persistAuth(auth);
+    return auth;
+  }
+
+  const { data } = await API.post('/api/auth/login', payload);
+  persistAuth(data);
+  return data;
+}
+
+export async function continueAsGuest(payload = {}) {
+  if (USE_MOCK) {
+    await delay(300);
+    const suffix = Math.random().toString(16).slice(2, 6).toUpperCase();
+    const auth = {
+      token: `mock_guest_${Date.now()}`,
+      user: {
+        id: `guest_${Date.now()}`,
+        email: null,
+        name: payload.name?.trim() || `Guest ${suffix}`,
+        isGuest: true,
+      },
+    };
+    persistAuth(auth);
+    return auth;
+  }
+
+  const { data } = await API.post('/api/auth/guest', payload);
+  persistAuth(data);
+  return data;
+}
+
+export async function getCurrentUser() {
+  if (USE_MOCK) {
+    await delay(100);
+    const { user } = getStoredAuth();
+    if (!user) {
+      throw new Error('No active session.');
+    }
+    return { user };
+  }
+
+  const { data } = await API.get('/api/auth/me');
+  if (data?.user) {
+    persistAuth({ token: getStoredAuth().token, user: data.user });
+  }
+  return data;
+}
+
 export async function uploadPDF(file, userId = 'anon') {
   if (USE_MOCK) {
     await delay(1500);
@@ -233,14 +558,17 @@ export async function startSession(payload) {
   if (USE_MOCK) {
     await delay(400);
     const sessionId = `sess_${Date.now()}`;
-    sessionStore[sessionId] = {
+    saveMockSession(sessionId, {
+      kind: 'practice',
+      createdAt: new Date().toISOString(),
       topic: payload.topic || payload.fileId || 'general software engineering',
       difficulty: payload.difficulty || 'beginner',
       role: payload.role || '',
       company: payload.company || '',
       fileId: payload.fileId || null,
       questionCount: 0,
-    };
+      questionResults: [],
+    });
     return { sessionId, startTime: new Date().toISOString() };
   }
   const { data } = await API.post('/api/start-session', payload);
@@ -264,6 +592,7 @@ export async function getNextQuestion(sessionId, difficulty = 'beginner') {
     }
     if (sessionStore[sessionId]) {
       sessionStore[sessionId].questionCount = (session.questionCount || 0) + 1;
+      persistMockState();
     }
     return question;
   }
@@ -274,7 +603,18 @@ export async function getNextQuestion(sessionId, difficulty = 'beginner') {
 export async function submitAnswer(sessionId, payload) {
   if (USE_MOCK) {
     await delay(1200);
-    return mockEvaluate(payload.answerText || '', payload.questionText || '', payload.expected_keywords || []);
+    const result = mockEvaluate(payload.answerText || '', payload.questionText || '', payload.expected_keywords || []);
+    if (sessionStore[sessionId]) {
+      sessionStore[sessionId].questionResults = [
+        ...(sessionStore[sessionId].questionResults || []),
+        {
+          score: result.score,
+          answeredAt: new Date().toISOString(),
+        },
+      ];
+      persistMockState();
+    }
+    return result;
   }
   const { data } = await API.post(`/api/session/${sessionId}/answer`, payload);
   return data;
@@ -283,18 +623,8 @@ export async function submitAnswer(sessionId, payload) {
 export async function getProgress(userId) {
   if (USE_MOCK) {
     await delay(500);
-    return {
-      sessions: [
-        { sessionId: 's1', date: '2026-03-15', topic: 'Binary Search Trees', difficulty: 'beginner', avg_score: 7.5, questions: 5 },
-        { sessionId: 's2', date: '2026-03-16', topic: 'System Design', difficulty: 'intermediate', avg_score: 6.2, questions: 4 },
-        { sessionId: 's3', date: '2026-03-17', topic: 'Dynamic Programming', difficulty: 'advanced', avg_score: 8.1, questions: 6 },
-      ],
-      weak_topics: [
-        { topic: 'System Design', times_failed: 3 },
-        { topic: 'Concurrency', times_failed: 2 },
-      ],
-      average_score: 7.3,
-    };
+    void userId;
+    return buildMockProgress();
   }
   const { data } = await API.get(`/api/user/${userId}/progress`);
   return data;
@@ -304,7 +634,9 @@ export async function startAIInterview(payload) {
   if (USE_MOCK) {
     await delay(500);
     const sessionId = `ai_${Date.now()}`;
-    sessionStore[sessionId] = {
+    saveMockSession(sessionId, {
+      kind: 'ai-interview',
+      createdAt: new Date().toISOString(),
       topic: payload.topic || payload.fileId || 'general software engineering',
       difficulty: payload.difficulty || 'intermediate',
       role: payload.role || '',
@@ -312,7 +644,7 @@ export async function startAIInterview(payload) {
       fileId: payload.fileId || null,
       questionCount: 1,
       totalQuestions: payload.totalQuestions || 3,
-    };
+    });
     return {
       sessionId,
       totalQuestions: sessionStore[sessionId].totalQuestions,
@@ -375,6 +707,7 @@ export async function answerAIInterview(sessionId, payload) {
       session.company,
     );
     session.questionCount += 1;
+    persistMockState();
     return {
       done: false,
       questionNumber: session.questionCount,
@@ -383,6 +716,88 @@ export async function answerAIInterview(sessionId, payload) {
     };
   }
   const { data } = await API.post(`/api/ai-interview/${sessionId}/answer`, payload);
+  return data;
+}
+
+export async function listGroupDiscussions() {
+  if (USE_MOCK) {
+    await delay(300);
+    const threads = Object.values(discussionStore)
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+      .map((thread) => serializeMockDiscussion(thread, false));
+    return { threads };
+  }
+  const { data } = await API.get('/api/group-discussions');
+  return data;
+}
+
+export async function createGroupDiscussion(payload) {
+  if (USE_MOCK) {
+    await delay(400);
+    const threadId = `thread-${Math.random().toString(16).slice(2, 10)}`;
+    const createdAt = new Date().toISOString();
+    const thread = {
+      threadId,
+      topic: payload.topic,
+      objective: payload.objective || '',
+      createdAt,
+      updatedAt: createdAt,
+      createdBy: { userId: payload.userId, userName: payload.userName },
+      participants: [],
+      messages: [],
+    };
+    ensureMockParticipant(thread, payload.userId, payload.userName);
+    thread.messages.push(createMockMessage(payload.userId, payload.userName, payload.openingMessage));
+    saveMockDiscussion(threadId, thread);
+    return serializeMockDiscussion(thread);
+  }
+  const { data } = await API.post('/api/group-discussions', payload);
+  return data;
+}
+
+export async function getGroupDiscussion(threadId) {
+  if (USE_MOCK) {
+    await delay(250);
+    const thread = discussionStore[threadId];
+    if (!thread) {
+      throw new Error('Discussion thread not found.');
+    }
+    return serializeMockDiscussion(thread);
+  }
+  const { data } = await API.get(`/api/group-discussions/${threadId}`);
+  return data;
+}
+
+export async function joinGroupDiscussion(threadId, payload) {
+  if (USE_MOCK) {
+    await delay(250);
+    const thread = discussionStore[threadId];
+    if (!thread) {
+      throw new Error('Discussion thread not found.');
+    }
+    ensureMockParticipant(thread, payload.userId, payload.userName);
+    thread.updatedAt = new Date().toISOString();
+    persistMockState();
+    return serializeMockDiscussion(thread);
+  }
+  const { data } = await API.post(`/api/group-discussions/${threadId}/join`, payload);
+  return data;
+}
+
+export async function postGroupDiscussionMessage(threadId, payload) {
+  if (USE_MOCK) {
+    await delay(250);
+    const thread = discussionStore[threadId];
+    if (!thread) {
+      throw new Error('Discussion thread not found.');
+    }
+    ensureMockParticipant(thread, payload.userId, payload.userName);
+    thread.messages.push(createMockMessage(payload.userId, payload.userName, payload.content));
+    thread.updatedAt = new Date().toISOString();
+    persistMockState();
+    return serializeMockDiscussion(thread);
+  }
+  const { data } = await API.post(`/api/group-discussions/${threadId}/messages`, payload);
   return data;
 }
 

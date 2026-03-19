@@ -1,0 +1,53 @@
+.legal-page {
+  max-width: 920px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.legal-hero {
+  background:
+    radial-gradient(circle at top left, rgba(79, 142, 247, 0.18), transparent 38%),
+    radial-gradient(circle at bottom right, rgba(124, 92, 252, 0.14), transparent 34%),
+    var(--bg-card);
+  border-color: var(--border-bright);
+}
+
+.legal-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.legal-section h2 {
+  font-size: 1.1rem;
+}
+
+.legal-section p,
+.legal-footer p {
+  color: var(--text-secondary);
+}
+
+.legal-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 900px) {
+  .legal-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .legal-actions {
+    flex-direction: column;
+  }
+
+  .legal-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}

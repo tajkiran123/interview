@@ -1,10 +1,24 @@
 .session-page { max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
 .session-header { padding: 20px 24px; }
+.session-header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+}
+.session-meta { font-size: 0.8rem; margin-bottom: 4px; }
+.session-badges { flex-wrap: wrap; }
+.session-qnum { font-size: 0.82rem; }
+.session-model { font-size: 0.68rem; }
 .question-card { border-color: var(--border-bright); }
 .q-label { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); margin-bottom: 12px; }
 .question-text { font-size: 1.2rem; font-weight: 600; color: var(--text-primary); line-height: 1.5; margin-bottom: 20px; }
 .hint-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .keywords-wrap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.session-note,
+.session-keyword {
+  font-size: 0.78rem;
+}
 .error-banner {
   background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3);
   border-radius: var(--radius-sm); padding: 12px 16px;
@@ -23,8 +37,51 @@
 
 /* Insufficient context */
 .insufficient-card { text-align: center; padding: 60px 40px; max-width: 520px; margin: 60px auto; }
-.insuf-icon { font-size: 3rem; display: block; margin-bottom: 16px; }
+.insuf-icon {
+  width: 72px;
+  height: 72px;
+  border-radius: 20px;
+  border: 1px solid var(--border-bright);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 16px;
+  font-size: 0.95rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+}
 .insuf-actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
 
 /* Word count */
 .word-count { font-size: 0.8rem; font-weight: 500; }
+.session-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.session-action-buttons {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.session-progress { height: 4px !important; }
+
+@media (max-width: 760px) {
+  .session-header-row {
+    flex-direction: column;
+  }
+
+  .insufficient-card {
+    padding: 36px 24px;
+    margin: 20px auto;
+  }
+}
+
+@media (max-width: 520px) {
+  .session-action-buttons,
+  .session-action-buttons .btn {
+    width: 100%;
+  }
+}

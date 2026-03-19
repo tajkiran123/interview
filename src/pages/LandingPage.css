@@ -64,4 +64,13 @@
   .steps-grid, .features-grid { grid-template-columns: 1fr; }
   .hero { padding: 60px 0 50px; }
   .cta-banner { padding: 36px 20px; }
+  .hero-cta {
+    flex-direction: column;
+  }
+
+  .hero-cta .btn,
+  .cta-banner .btn {
+    width: 100%;
+    justify-content: center;
+  }
 }

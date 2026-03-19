@@ -131,6 +131,22 @@ export default function LandingPage() {
       <section className="section">
         <div className="container">
           <div className="cta-banner card text-center">
+            <span className="badge badge-green mb-16">Group Discussion</span>
+            <h2>Practice together in shared discussion threads</h2>
+            <p className="mt-8">
+              Create a thread, share the invite link, and let multiple users participate in one
+              structured discussion flow.
+            </p>
+            <div className="flex justify-center mt-24">
+              <Link to="/group-discussion" className="btn btn-outline btn-lg">Open Group Discussion</Link>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="container">
+          <div className="cta-banner card text-center">
             <h2>Ready to level up your interview skills?</h2>
             <p className="mt-8">Start your first session in under 30 seconds. No signup required.</p>
             <div className="flex justify-center mt-24">

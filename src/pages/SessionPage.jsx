@@ -1,10 +1,27 @@
-import { useState, useEffect, useCallback } from 'react';
-import { useParams, useLocation, useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useState } from 'react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import Timer from '../components/Timer';
 import Spinner from '../components/Spinner';
-import { useApp } from '../context/AppContext';
+import { useFormValidation } from '../hooks/useFormValidation';
+import { useApp } from '../context/useApp';
 import { getNextQuestion, submitAnswer } from '../api';
+import { VALIDATION_LIMITS, normalizeText, validateLongFormText } from '../utils/validation';
 import './SessionPage.css';
+
+const TYPE_LABELS = {
+  technical: 'Technical',
+  behavioral: 'Behavioral',
+  theoretical: 'Theoretical',
+  coding: 'Coding',
+};
+
+const ANSWER_VALIDATORS = {
+  answer: (value) => validateLongFormText(value, 'Answer', {
+    minWords: 4,
+    minLength: 20,
+    maxLength: VALIDATION_LIMITS.longFormMax,
+  }),
+};
 
 export default function SessionPage() {
   const { sessionId } = useParams();
@@ -16,7 +33,7 @@ export default function SessionPage() {
   const topicLabel = location.state?.topicLabel || 'Interview Session';
   const role = location.state?.role || '';
   const company = location.state?.company || '';
-  const interviewTarget = [role, company].filter(Boolean).join(' · ');
+  const interviewTarget = [role, company].filter(Boolean).join(' | ');
 
   const [question, setQuestion] = useState(null);
   const [answer, setAnswer] = useState('');
@@ -26,127 +43,145 @@ export default function SessionPage() {
   const [showHint, setShowHint] = useState(false);
   const [showContext, setShowContext] = useState(false);
   const [qNum, setQNum] = useState(location.state?.qNum || 1);
-  const [error, setError] = useState(null);
+  const [generalError, setGeneralError] = useState('');
   const [insufficientContext, setInsufficientContext] = useState(false);
+  const {
+    errors: answerErrors,
+    handleFieldBlur,
+    resetErrors,
+    setFieldError,
+    validateField,
+    validateTouchedField,
+  } = useFormValidation(ANSWER_VALIDATORS);
 
   const fetchQuestion = useCallback(async () => {
     setLoading(true);
     setAnswer('');
     setShowHint(false);
     setShowContext(false);
-    setError(null);
+    setGeneralError('');
+    resetErrors();
     setInsufficientContext(false);
     try {
-      const q = await getNextQuestion(sessionId, difficulty);
-      if (q.error === 'insufficient_context') {
+      const nextQuestion = await getNextQuestion(sessionId, difficulty);
+      if (nextQuestion.error === 'insufficient_context') {
         setInsufficientContext(true);
         setQuestion(null);
-      } else {
-        setQuestion(q);
-        setTimerRunning(true);
+        return;
       }
-    } catch (e) {
-      setError('Failed to load question. ' + (e.message || ''));
-    } finally { setLoading(false); }
-  }, [sessionId, difficulty]);
+      setQuestion(nextQuestion);
+      setTimerRunning(true);
+    } catch (loadError) {
+      setGeneralError(`Failed to load question. ${loadError.message || ''}`.trim());
+    } finally {
+      setLoading(false);
+    }
+  }, [difficulty, resetErrors, sessionId]);
 
-  useEffect(() => { fetchQuestion(); }, [fetchQuestion]);
+  useEffect(() => {
+    fetchQuestion();
+  }, [fetchQuestion]);
 
-  const handleSubmit = async () => {
-    if (!answer.trim()) return;
+  const handleSubmit = useCallback(async () => {
+    const answerError = validateField('answer', { answer });
+    if (answerError) {
+      return;
+    }
+
     setTimerRunning(false);
     setSubmitting(true);
+    setGeneralError('');
+
     try {
+      const normalizedAnswer = normalizeText(answer);
       const result = await submitAnswer(sessionId, {
         questionId: question.questionId,
         questionText: question.question,
-        answerText: answer,
+        answerText: normalizedAnswer,
         expected_keywords: question.expected_keywords,
       });
-      addToHistory({ question, answer, result, qNum });
+      addToHistory({ question, answer: normalizedAnswer, result, qNum });
       navigate(`/results/${sessionId}`, {
-        state: { result, question, answer, qNum, difficulty, topicLabel, role, company },
+        state: { result, question, answer: normalizedAnswer, qNum, difficulty, topicLabel, role, company },
       });
-    } catch (e) {
-      setError('Submission failed. ' + (e.message || ''));
+    } catch (submitError) {
+      setGeneralError(`Submission failed. ${submitError.message || ''}`.trim());
       setSubmitting(false);
     }
-  };
+  }, [addToHistory, answer, company, difficulty, navigate, qNum, question, role, sessionId, topicLabel, validateField]);
 
   const handleExpire = useCallback(() => {
     setTimerRunning(false);
     if (answer.trim()) {
       handleSubmit();
     } else {
-      setError("Time's up! Please type your answer and submit.");
+      setFieldError('answer', 'Time is up. Please enter a meaningful answer before submitting.');
     }
-  }, [answer]);
+  }, [answer, handleSubmit, setFieldError]);
 
   const wordCount = answer.trim().split(/\s+/).filter(Boolean).length;
-  const typeLabel = { technical: '⚙️ Technical', behavioral: '🧠 Behavioral', theoretical: '📖 Theoretical', coding: '💻 Coding' };
 
-  // ── Loading ──
-  if (loading) return (
-    <div className="page flex justify-center items-center" style={{ minHeight: '60vh' }}>
-      <Spinner size="lg" label="Generating your question…" />
-    </div>
-  );
+  if (loading) {
+    return (
+      <div className="page flex justify-center items-center" style={{ minHeight: '60vh' }}>
+        <Spinner size="lg" label="Generating your question..." />
+      </div>
+    );
+  }
 
-  // ── Insufficient context UI ──
-  if (insufficientContext) return (
-    <div className="page">
-      <div className="container session-page animate-fadeInUp">
-        <div className="card insufficient-card">
-          <span className="insuf-icon">🔍</span>
-          <h2>Not enough context</h2>
-          <p className="mt-8">
-            We couldn't find enough material to generate a question grounded in your topic.
-            Please try one of the options below.
-          </p>
-          <div className="insuf-actions mt-24">
-            <button className="btn btn-outline" onClick={() => navigate('/upload')} id="upload-pdf-btn">
-              📄 Upload a PDF
-            </button>
-            <button className="btn btn-outline" onClick={() => navigate('/upload')} id="change-topic-btn">
-              ✏️ Change Topic
-            </button>
-            <button className="btn btn-primary" onClick={fetchQuestion} id="retry-btn">
-              🔄 Retry
-            </button>
+  if (insufficientContext) {
+    return (
+      <div className="page">
+        <div className="container session-page animate-fadeInUp">
+          <div className="card insufficient-card">
+            <span className="insuf-icon">INFO</span>
+            <h2>Not enough context</h2>
+            <p className="mt-8">
+              We could not find enough material to generate a grounded question. Please try one of the options below.
+            </p>
+            <div className="insuf-actions mt-24">
+              <button className="btn btn-outline" onClick={() => navigate('/upload')} id="upload-pdf-btn" type="button">
+                Upload a PDF
+              </button>
+              <button className="btn btn-outline" onClick={() => navigate('/upload')} id="change-topic-btn" type="button">
+                Change Topic
+              </button>
+              <button className="btn btn-primary" onClick={fetchQuestion} id="retry-btn" type="button">
+                Retry
+              </button>
+            </div>
           </div>
         </div>
       </div>
-    </div>
-  );
+    );
+  }
 
   return (
     <div className="page">
       <div className="container session-page animate-fadeInUp">
-
-        {/* ── Session header ── */}
         <div className="session-header card">
-          <div className="flex items-center justify-between">
+          <div className="session-header-row">
             <div>
-              <p className="text-muted mb-4" style={{ fontSize: '0.8rem' }}>
-                Session · {topicLabel}
+              <p className="text-muted session-meta">
+                Session | {topicLabel}
               </p>
               {interviewTarget && (
-                <p className="text-muted mb-8" style={{ fontSize: '0.78rem' }}>
-                  Targeting · {interviewTarget}
+                <p className="text-muted session-meta">
+                  Targeting | {interviewTarget}
                 </p>
               )}
-              <div className="flex items-center gap-8">
+              <div className="flex items-center gap-8 session-badges">
                 <span className="badge badge-blue">
                   {difficulty.charAt(0).toUpperCase() + difficulty.slice(1)}
                 </span>
                 {question && (
                   <span className="badge badge-purple">
-                    {typeLabel[question.type] || question.type}
+                    {TYPE_LABELS[question.type] || question.type}
                   </span>
                 )}
-                <span className="text-muted" style={{ fontSize: '0.82rem' }}>Q{qNum}</span>
+                <span className="text-muted session-qnum">Q{qNum}</span>
                 {question?.meta?.model && (
-                  <span className="badge badge-yellow" style={{ fontSize: '0.68rem' }}>
+                  <span className="badge badge-yellow session-model">
                     {question.meta.model}
                   </span>
                 )}
@@ -163,49 +198,48 @@ export default function SessionPage() {
           </div>
         </div>
 
-        {/* ── Question card ── */}
         {question && (
           <div className="card question-card">
             <div className="q-label">Question {qNum}</div>
             <h2 className="question-text">{question.question}</h2>
 
-            {/* Hint (keywords) */}
             <div className="hint-row">
               <button
                 className="btn btn-ghost btn-sm"
-                onClick={() => setShowHint(h => !h)}
+                onClick={() => setShowHint((current) => !current)}
                 id="hint-btn"
+                type="button"
               >
-                {showHint ? '🙈 Hide Hint' : '💡 Show Hint'}
+                {showHint ? 'Hide Hint' : 'Show Hint'}
               </button>
               {question.context_snippets?.length > 0 && (
                 <button
                   className="btn btn-ghost btn-sm"
-                  onClick={() => setShowContext(c => !c)}
+                  onClick={() => setShowContext((current) => !current)}
                   id="context-btn"
+                  type="button"
                 >
-                  {showContext ? '📂 Hide Context' : '📎 Show Context'}
+                  {showContext ? 'Hide Context' : 'Show Context'}
                 </button>
               )}
             </div>
 
             {showHint && (
               <div className="keywords-wrap animate-fadeIn mt-8">
-                <span className="text-muted" style={{ fontSize: '0.8rem' }}>Keywords to cover: </span>
-                {question.expected_keywords?.map(k => (
-                  <span key={k} className="badge badge-yellow" style={{ fontSize: '0.72rem' }}>{k}</span>
+                <span className="text-muted session-note">Keywords to cover:</span>
+                {question.expected_keywords?.map((keyword) => (
+                  <span key={keyword} className="badge badge-yellow session-keyword">{keyword}</span>
                 ))}
               </div>
             )}
 
-            {/* Context snippets */}
             {showContext && question.context_snippets?.length > 0 && (
               <div className="context-snippets animate-fadeIn mt-12">
-                <p className="snippet-header">📎 Retrieved Context</p>
-                {question.context_snippets.map((s, i) => (
-                  <div key={s.chunk_id || i} className="snippet-item">
-                    <span className="snippet-source">{s.source}</span>
-                    <p className="snippet-text">"{s.text}"</p>
+                <p className="snippet-header">Retrieved Context</p>
+                {question.context_snippets.map((snippet, index) => (
+                  <div key={snippet.chunk_id || index} className="snippet-item">
+                    <span className="snippet-source">{snippet.source}</span>
+                    <p className="snippet-text">&quot;{snippet.text}&quot;</p>
                   </div>
                 ))}
               </div>
@@ -213,49 +247,63 @@ export default function SessionPage() {
           </div>
         )}
 
-        {/* ── Answer input ── */}
         <div className="card">
           <label className="upload-label" htmlFor="answer-input">Your Answer</label>
           <textarea
             id="answer-input"
             className="input mt-8"
-            placeholder="Type your answer here… Cover the core concept, give a concrete example, and discuss trade-offs or edge cases."
+            placeholder="Type your answer here. Cover the core concept, give a concrete example, and discuss trade-offs or edge cases."
             value={answer}
-            onChange={e => setAnswer(e.target.value)}
+            maxLength={VALIDATION_LIMITS.longFormMax}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              setAnswer(nextValue);
+              validateTouchedField('answer', { answer: nextValue });
+              if (generalError) setGeneralError('');
+            }}
+            onBlur={() => handleFieldBlur('answer', { answer })}
             style={{ minHeight: '180px' }}
             disabled={submitting}
+            aria-invalid={Boolean(answerErrors.answer)}
+            aria-describedby={answerErrors.answer ? 'answer-error' : 'answer-help'}
           />
-          <div className="flex items-center justify-between mt-12">
+          <p className="field-help mt-8" id="answer-help">
+            Aim for clear sentences and a meaningful answer. Random or placeholder text will be rejected.
+          </p>
+          {answerErrors.answer && <p className="field-error mt-8" id="answer-error" role="alert">{answerErrors.answer}</p>}
+          <div className="session-actions mt-12">
             <span
               className={`word-count ${wordCount >= 80 ? 'text-success' : wordCount >= 40 ? 'text-warning' : 'text-muted'}`}
             >
               {wordCount} / 80 words recommended
             </span>
-            <div className="flex gap-8">
+            <div className="session-action-buttons">
               <button
                 className="btn btn-outline btn-sm"
-                onClick={() => { setQNum(n => n + 1); fetchQuestion(); }}
+                onClick={() => {
+                  setQNum((current) => current + 1);
+                  fetchQuestion();
+                }}
                 disabled={submitting || loading}
                 id="skip-btn"
+                type="button"
               >
-                Skip →
+                Skip
               </button>
               <button
                 className="btn btn-primary"
                 onClick={handleSubmit}
-                disabled={submitting || !answer.trim()}
+                disabled={submitting}
                 id="submit-answer-btn"
+                type="button"
               >
-                {submitting
-                  ? <><Spinner size="sm" />&nbsp;Evaluating…</>
-                  : '✓ Submit Answer'}
+                {submitting ? 'Evaluating...' : 'Submit Answer'}
               </button>
             </div>
           </div>
 
-          {/* Answer progress bar */}
           {wordCount > 0 && (
-            <div className="progress-track mt-8" style={{ height: '4px' }}>
+            <div className="progress-track mt-8 session-progress">
               <div
                 className="progress-fill"
                 style={{
@@ -267,7 +315,7 @@ export default function SessionPage() {
           )}
         </div>
 
-        {error && <div className="error-banner">⚠ {error}</div>}
+        {generalError && <div className="error-banner" role="alert">{generalError}</div>}
       </div>
     </div>
   );
